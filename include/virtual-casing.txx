@@ -58,6 +58,35 @@ template <class Real> std::vector<Real> VirtualCasing<Real>::ComputeBintOffSurf(
 //}
 
 
+namespace detail_vc {
+
+/**
+ * Sets F to the densities n x B and B . n of virtual casing (4 components, SoA) on the Nt x Np grid of the full torus,
+ * from the surface S and the field B on the BNt x BNp grid.
+ */
+template <class Real> void Densities(sctl::Vector<Real>& F, const biest::Surface<Real>& S, const sctl::Vector<Real>& B, const sctl::Long BNt, const sctl::Long BNp, const sctl::Long Nt, const sctl::Long Np, const sctl::Comm& comm) {
+  constexpr sctl::Integer COORD_DIM = 3;
+  const sctl::Long N = Nt * Np;
+  if (F.Dim() != (COORD_DIM + 1) * N) F.ReInit((COORD_DIM + 1) * N);
+  sctl::ScratchBuf<Real> X_buf(COORD_DIM * N), dX_buf(2 * COORD_DIM * N), n_buf(COORD_DIM * N), B_buf(COORD_DIM * N);
+  sctl::Vector<Real> X(X_buf), dX(dX_buf), n(n_buf), B_(B_buf);
+  biest::SurfaceOp<Real>::Resample(X, Nt, Np, S.Coord(), S.NTor(), S.NPol());
+  biest::SurfaceOp<Real>::Resample(B_, Nt, Np, B, BNt, BNp);
+  biest::SurfaceOp<Real> SurfOp(comm, Nt, Np);
+  SurfOp.Grad2D(dX, X);
+  SurfOp.SurfNormalAreaElem(&n, nullptr, dX, &X);
+  for (sctl::Long i = 0; i < N; i++) {
+    const Real n0 = n[0 * N + i], n1 = n[1 * N + i], n2 = n[2 * N + i];
+    const Real B0 = B_[0 * N + i], B1 = B_[1 * N + i], B2 = B_[2 * N + i];
+    F[0 * N + i] = n1 * B2 - n2 * B1;
+    F[1 * N + i] = n2 * B0 - n0 * B2;
+    F[2 * N + i] = n0 * B1 - n1 * B0;
+    F[3 * N + i] = n0 * B0 + n1 * B1 + n2 * B2;
+  }
+}
+
+}
+
 template <class Real> std::vector<Real> VirtualCasing<Real>::ComputeB(const std::vector<Real>& B0, bool ext) const {
   SCTL_ASSERT((sctl::Long)B0.size() == COORD_DIM * src_Nt_ * src_Np_);
   SCTL_ASSERT(trg_Nt_ > 0);
@@ -65,9 +94,16 @@ template <class Real> std::vector<Real> VirtualCasing<Real>::ComputeB(const std:
 
   sctl::Vector<Real> B0_, B;
   biest::SurfaceOp<Real>::CompleteVecField(B0_, half_period_, NFP_, src_Nt_, src_Np_, sctl::Vector<Real>(B0), biest::Parity::Odd, tor_orient_, (half_period_?sctl::const_pi<Real>()*(1/(Real)(NFP_*trg_Nt_*2)-1/(Real)(NFP_*src_Nt_*2)):0));
-  if (dosetup) { // for a quadrature grid that resolves B too
+  if (dosetup) { // for a quadrature grid that resolves the densities
     //BiotSavartFxU.SetupSingular(Svec[0], biest::BiotSavart3D<Real>::FxU(), digits_, NFP_*(half_period_?2:1), trg_Nt_, trg_Np_, NFP_*(half_period_?2:1)*src_Nt_, src_Np_, B0_);
-    LaplaceFxdU.SetupSingular(Svec[0], biest::Laplace3D<Real>::FxdU(), digits_, NFP_*(half_period_?2:1), trg_Nt_, trg_Np_, NFP_*(half_period_?2:1)*src_Nt_, src_Np_, B0_);
+    biest::SingularQuadParams quad; // the densities n x B and B . n contain the normal, smoother times the area element
+    quad.interp_density_area = true;
+    const sctl::Long BNt = NFP_*(half_period_?2:1)*src_Nt_; // the densities on the finer of the grids of the surface and of B
+    const sctl::Long Nt = std::max<sctl::Long>(Svec[0].NTor(), BNt), Np = std::max<sctl::Long>(Svec[0].NPol(), src_Np_);
+    sctl::ScratchBuf<Real> refine_buf(4 * Nt * Np);
+    sctl::Vector<Real> refine(refine_buf);
+    detail_vc::Densities<Real>(refine, Svec[0], B0_, BNt, src_Np_, Nt, Np, comm_);
+    LaplaceFxdU.SetupSingular(Svec[0], biest::Laplace3D<Real>::FxdU(), digits_, NFP_*(half_period_?2:1), trg_Nt_, trg_Np_, Nt, Np, refine, quad);
     quad_Nt_ = LaplaceFxdU.QuadNt();
     quad_Np_ = LaplaceFxdU.QuadNp();
 
@@ -174,9 +210,16 @@ template <class Real> std::vector<Real> VirtualCasing<Real>::ComputeGradB(const 
 
   sctl::Vector<Real> B0_, B;
   biest::SurfaceOp<Real>::CompleteVecField(B0_, half_period_, NFP_, src_Nt_, src_Np_, sctl::Vector<Real>(B0), biest::Parity::Odd, tor_orient_, (half_period_?sctl::const_pi<Real>()*(1/(Real)(NFP_*trg_Nt_*2)-1/(Real)(NFP_*src_Nt_*2)):0));
-  if (dosetup_grad) { // for a quadrature grid that resolves B too
+  if (dosetup_grad) { // for a quadrature grid that resolves the densities
     //BiotSavartFxdU.SetupSingular(Svec[0], biest::BiotSavart3D<Real>::FxdU(), digits_, NFP_*(half_period_?2:1), (half_period_?2:1)*trg_Nt_, trg_Np_, NFP_*(half_period_?2:1)*src_Nt_, src_Np_, B0_);
-    LaplaceFxd2U.SetupSingular(Svec[0], biest::Laplace3D<Real>::Fxd2U(), digits_, NFP_*(half_period_?2:1), trg_Nt_, trg_Np_, NFP_*(half_period_?2:1)*src_Nt_, src_Np_, B0_);
+    biest::SingularQuadParams quad; // the densities n x B and B . n contain the normal, smoother times the area element
+    quad.interp_density_area = true;
+    const sctl::Long BNt = NFP_*(half_period_?2:1)*src_Nt_; // the densities on the finer of the grids of the surface and of B
+    const sctl::Long Nt = std::max<sctl::Long>(Svec[0].NTor(), BNt), Np = std::max<sctl::Long>(Svec[0].NPol(), src_Np_);
+    sctl::ScratchBuf<Real> refine_buf(4 * Nt * Np);
+    sctl::Vector<Real> refine(refine_buf);
+    detail_vc::Densities<Real>(refine, Svec[0], B0_, BNt, src_Np_, Nt, Np, comm_);
+    LaplaceFxd2U.SetupSingular(Svec[0], biest::Laplace3D<Real>::Fxd2U(), digits_, NFP_*(half_period_?2:1), trg_Nt_, trg_Np_, Nt, Np, refine, quad);
     grad_quad_Nt_ = LaplaceFxd2U.QuadNt();
     grad_quad_Np_ = LaplaceFxd2U.QuadNp();
 
