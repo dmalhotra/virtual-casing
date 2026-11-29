@@ -68,7 +68,7 @@ If you use virtual-casing, or code derived from it, please cite the software and
   title     = {virtual-casing: the virtual-casing principle on toroidal surfaces},
   url       = {https://github.com/hiddenSymmetries/virtual-casing},
   doi       = {10.5281/zenodo.23619289},
-  version   = {0.3.2},
+  version   = {0.3.3},
   year      = {2026}
 }
 
@@ -77,7 +77,7 @@ If you use virtual-casing, or code derived from it, please cite the software and
   title     = {{BIEST}: Boundary Integral Equation Solver for {Taylor} states},
   url       = {https://github.com/dmalhotra/BIEST},
   doi       = {10.5281/zenodo.23511944},
-  version   = {2.0.0},
+  version   = {2.1.0},
   year      = {2026}
 }
 
